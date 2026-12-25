@@ -61,7 +61,7 @@ check_path() { # KIND(file|dir) TARGET SEVERITY FIX ROOT
     record "$kind" "$target" "$severity" fail "cannot resolve path: $path" "$fix"
   elif [[ $resolved != "$canonical_root" && $resolved != "${canonical_root%/}/"* ]]; then
     record "$kind" "$target" "$severity" fail "path resolves outside root: $path" "$fix"
-  elif [[ $kind == dir && -d $resolved ]] || [[ $kind == file && -f $resolved ]]; then
+  elif [[ $kind == dir && -d $path ]] || [[ $kind == file && -f $path ]]; then
     record "$kind" "$target" "$severity" pass "$path" "$fix"
   else
     record "$kind" "$target" "$severity" "$(status_for "$severity")" \

@@ -175,6 +175,16 @@ EOF
   [[ $output == *"0 passed, 0 warnings, 3 failed"* ]]
 }
 
+@test "a file target with a trailing slash fails the audit" {
+  printf '%s\n' 'file|.config/hypr/hyprland.conf|required|' \
+    'file|.config/hypr/hyprland.conf/|required|' >"$MANIFEST"
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT"
+  [ "$status" -eq 1 ]
+  [[ ${lines[0]} == PASS*hyprland.conf* ]]
+  [[ ${lines[1]} == FAIL*hyprland.conf/* ]]
+  [[ $output == *"1 passed, 0 warnings, 1 failed"* ]]
+}
+
 @test "manifest accepts CRLF, field padding, and the last line without a newline" {
   printf ' \t# ignored\r\n command \t| git \t| required \t|\r\n' >"$MANIFEST"
   printf 'env | UNSET_OMARCHY_FIXTURE | optional | printf "x|y"\r' >>"$MANIFEST"

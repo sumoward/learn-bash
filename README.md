@@ -83,7 +83,7 @@ WARN env      EDITOR                       unset or empty
 ## Tests
 
 ```bash
-bats tests/        # 21 tests; Python 3 validates JSON
+bats tests/        # 22 tests; Python 3 validates JSON
 shellcheck -x bin/omarchy-check lib/checks.sh examples/demo.sh lessons/*.sh
 ./examples/demo.sh >/dev/null
 for lesson in lessons/*.sh; do "$lesson" || break; done
