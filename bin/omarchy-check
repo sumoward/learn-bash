@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# omarchy-check — idempotent bootstrap audit for a fresh Omarchy install.
+#
+# Read-only by design: it reports what is missing and (with
+# --fix-script) prints an idempotent repair script for you to review.
+# It never installs, enables, or edits anything itself, so running it
+# twice — or on a finished machine — is always safe.
+#
+# Exit codes: 0 = all required checks pass, 1 = a required check
+# failed, 2 = usage error.
+#
+# Note `set -uo pipefail` WITHOUT `-e`: this is an audit tool, a failed
+# check is data, not a reason to die. `-u` catches typos in variable
+# names, `pipefail` stops a failing command hiding behind a successful
+# pipe. Errors are handled explicitly everywhere else.
+set -uo pipefail
+
+# Resolve our own directory through symlinks, so the lib/ and share/
+# next to the real script are found however it was invoked.
+SCRIPT_DIR=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)
+
+# shellcheck source=lib/checks.sh
+source "$SCRIPT_DIR/lib/checks.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: omarchy-check [options]
+
+Audit a fresh Omarchy (Arch + Hyprland) install against a manifest of
+commands, config paths, environment variables and user services.
+Read-only and idempotent: it reports, it never changes anything.
+
+Options:
+  --config FILE    manifest to use (default: share/checks.conf)
+  --root DIR       audit DIR as if it were $HOME (for tests/fixtures)
+  --json           machine-readable report on stdout
+  --fix-script     print an idempotent repair script instead of a report
+  --quiet          print only the summary line
+  -h, --help       this help
+
+Exit codes: 0 all required checks pass, 1 a required check failed,
+2 usage error.
+EOF
+}
+
+main() {
+  local config="$SCRIPT_DIR/share/checks.conf"
+  local root=${HOME:-/} mode=report quiet=0
+  while (($#)); do
+    case $1 in
+      --config) (($# >= 2)) || { usage >&2; return 2; }; config=$2; shift 2 ;;
+      --root)   (($# >= 2)) || { usage >&2; return 2; }; root=$2; shift 2 ;;
+      --json) mode=json; shift ;;
+      --fix-script) mode=fix; shift ;;
+      --quiet) quiet=1; shift ;;
+      -h|--help) usage; return 0 ;;
+      *) printf 'omarchy-check: unknown option: %s\n' "$1" >&2; usage >&2; return 2 ;;
+    esac
+  done
+
+  [[ -r $config ]] || {
+    printf 'omarchy-check: cannot read manifest: %s\n' "$config" >&2
+    return 2
+  }
+  [[ -d $root ]] || {
+    printf 'omarchy-check: root is not a directory: %s\n' "$root" >&2
+    return 2
+  }
+
+  # Scratch space with a trap: cleaned up on success, failure, Ctrl-C.
+  local tmp
+  tmp=$(mktemp -d) || return 2
+  # shellcheck disable=SC2064  # expand $tmp now, it is a local
+  trap "rm -rf -- '$tmp'" EXIT INT TERM
+
+  run_manifest "$config" "$root"
+
+  case $mode in
+    json) print_json ;;
+    fix) print_fix_script ;;
+    report)
+      # Colour only on a terminal, and honour NO_COLOR.
+      local c_pass='' c_warn='' c_fail='' c_off=''
+      if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
+        c_pass=$'\033[32m' c_warn=$'\033[33m' c_fail=$'\033[31m' c_off=$'\033[0m'
+      fi
+      local i colour label
+      if (( ! quiet )); then
+        for i in "${!CHECK_KIND[@]}"; do
+          case ${CHECK_STATUS[i]} in
+            pass) colour=$c_pass label=PASS ;;
+            warn) colour=$c_warn label=WARN ;;
+            *) colour=$c_fail label=FAIL ;;
+          esac
+          printf '%s%-4s%s %-8s %-28s %s\n' "$colour" "$label" "$c_off" \
+            "${CHECK_KIND[i]}" "${CHECK_TARGET[i]}" "${CHECK_DETAIL[i]}"
+          if [[ ${CHECK_STATUS[i]} != pass && -n ${CHECK_FIX[i]} ]]; then
+            printf '     fix: %s\n' "${CHECK_FIX[i]}"
+          fi
+        done
+      fi
+      printf '%d passed, %d warnings, %d failed (root: %s)\n' \
+        "${CHECK_COUNTS[pass]}" "${CHECK_COUNTS[warn]}" \
+        "${CHECK_COUNTS[fail]}" "$root"
+      ;;
+  esac
+
+  (( CHECK_COUNTS[fail] == 0 ))
+}
+
+# Only run when executed, not when sourced (tests source the library,
+# and this guard is what makes that safe).
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
