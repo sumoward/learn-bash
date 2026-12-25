@@ -16,6 +16,12 @@ declare -a CHECK_KIND=() CHECK_TARGET=() CHECK_SEVERITY=()
 declare -a CHECK_STATUS=() CHECK_DETAIL=() CHECK_FIX=()
 declare -A CHECK_COUNTS=([pass]=0 [warn]=0 [fail]=0)
 
+reset_checks() {
+  CHECK_KIND=() CHECK_TARGET=() CHECK_SEVERITY=()
+  CHECK_STATUS=() CHECK_DETAIL=() CHECK_FIX=()
+  CHECK_COUNTS=([pass]=0 [warn]=0 [fail]=0)
+}
+
 # record KIND TARGET SEVERITY STATUS DETAIL FIX
 record() {
   CHECK_KIND+=("$1")
@@ -47,8 +53,15 @@ check_command() { # TARGET SEVERITY FIX
 # a fixture directory under --root). A leading ~/ is stripped the same way.
 check_path() { # KIND(file|dir) TARGET SEVERITY FIX ROOT
   local kind=$1 target=$2 severity=$3 fix=$4 root=$5 rel=${2#'~/'}
-  local path="$root/$rel"
-  if [[ $kind == dir && -d $path ]] || [[ $kind == file && -f $path ]]; then
+  local path="$root/$rel" resolved canonical_root
+  if [[ -z $rel || $rel == /* || /$rel/ == */../* ]]; then
+    record "$kind" "$target" "$severity" fail "invalid relative path: $target" "$fix"
+  elif ! IFS= read -r -d '' canonical_root < <(realpath -mz -- "$root") ||
+       ! IFS= read -r -d '' resolved < <(realpath -mz -- "$path"); then
+    record "$kind" "$target" "$severity" fail "cannot resolve path: $path" "$fix"
+  elif [[ $resolved != "$canonical_root" && $resolved != "${canonical_root%/}/"* ]]; then
+    record "$kind" "$target" "$severity" fail "path resolves outside root: $path" "$fix"
+  elif [[ $kind == dir && -d $path ]] || [[ $kind == file && -f $path ]]; then
     record "$kind" "$target" "$severity" pass "$path" "$fix"
   else
     record "$kind" "$target" "$severity" "$(status_for "$severity")" \
@@ -59,7 +72,9 @@ check_path() { # KIND(file|dir) TARGET SEVERITY FIX ROOT
 check_env() { # TARGET SEVERITY FIX
   local target=$1 severity=$2 fix=$3
   # Indirect expansion: ${!name} reads the variable named by $name.
-  if [[ -n ${!target:-} ]]; then
+  if [[ ! $target =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+    record env "$target" "$severity" fail "invalid environment variable name" "$fix"
+  elif [[ -n ${!target:-} ]]; then
     record env "$target" "$severity" pass "${!target}" "$fix"
   else
     record env "$target" "$severity" "$(status_for "$severity")" \
@@ -71,6 +86,10 @@ check_env() { # TARGET SEVERITY FIX
 # (OMARCHY_CHECK_SYSTEMCTL) instead of needing a real user session.
 check_service() { # TARGET SEVERITY FIX
   local target=$1 severity=$2 fix=$3 ctl=${OMARCHY_CHECK_SYSTEMCTL:-systemctl}
+  if [[ $target == -* ]]; then
+    record service "$target" "$severity" fail "invalid service name: $target" "$fix"
+    return
+  fi
   if ! command -v -- "$ctl" >/dev/null 2>&1; then
     record service "$target" "$severity" warn \
       "skipped: $ctl not available" "$fix"
@@ -86,15 +105,31 @@ check_service() { # TARGET SEVERITY FIX
   fi
 }
 
+trim_space() {
+  local value=$1
+  value=${value#"${value%%[![:space:]]*}"}
+  printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
 # run_manifest MANIFEST ROOT — parse `kind|target|severity|fix` lines.
-# IFS-scoped read is the Bash CSV parser; comments and blank lines are
-# skipped with a regex, whitespace trimmed by parameter expansion.
 run_manifest() {
   local manifest=$1 root=$2 line kind target severity fix
+  reset_checks
   while IFS= read -r line || [[ -n $line ]]; do
+    line=${line%$'\r'}
     [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
     IFS='|' read -r kind target severity fix <<<"$line"
-    severity=${severity//[[:space:]]/}
+    kind=$(trim_space "$kind")
+    target=$(trim_space "$target")
+    severity=$(trim_space "$severity")
+    if [[ $severity != required && $severity != optional ]]; then
+      record "$kind" "$target" "$severity" fail "unknown severity in manifest: $severity" "$fix"
+      continue
+    fi
+    if [[ -z $target ]]; then
+      record "$kind" "$target" "$severity" fail "empty check target in manifest" "$fix"
+      continue
+    fi
     case $kind in
       command) check_command "$target" "$severity" "$fix" ;;
       file|dir) check_path "$kind" "$target" "$severity" "$fix" "$root" ;;
@@ -107,13 +142,27 @@ run_manifest() {
 }
 
 json_escape() { # STRING -> escaped for a JSON string literal
-  local s=$1
+  local s=$1 ch code i LC_ALL=C
   s=${s//\\/\\\\}
   s=${s//\"/\\\"}
   s=${s//$'\n'/\\n}
   s=${s//$'\t'/\\t}
   s=${s//$'\r'/\\r}
-  printf '%s' "$s"
+  s=${s//$'\b'/\\b}
+  s=${s//$'\f'/\\f}
+  if [[ $s != *[[:cntrl:]]* ]]; then
+    printf '%s' "$s"
+    return
+  fi
+  for ((i = 0; i < ${#s}; i++)); do
+    ch=${s:i:1}
+    printf -v code '%d' "'$ch"
+    if (( code < 32 )); then
+      printf '\\u%04x' "$code"
+    else
+      printf '%s' "$ch"
+    fi
+  done
 }
 
 print_json() {
@@ -123,8 +172,8 @@ print_json() {
   for i in "${!CHECK_KIND[@]}"; do
     printf '%s    {"kind": "%s", "target": "%s", "severity": "%s", "status": "%s", "detail": "%s"}' \
       "$sep" "$(json_escape "${CHECK_KIND[i]}")" \
-      "$(json_escape "${CHECK_TARGET[i]}")" "${CHECK_SEVERITY[i]}" \
-      "${CHECK_STATUS[i]}" "$(json_escape "${CHECK_DETAIL[i]}")"
+      "$(json_escape "${CHECK_TARGET[i]}")" "$(json_escape "${CHECK_SEVERITY[i]}")" \
+      "$(json_escape "${CHECK_STATUS[i]}")" "$(json_escape "${CHECK_DETAIL[i]}")"
     sep=$',\n'
   done
   printf '\n  ]\n}\n'
@@ -135,19 +184,20 @@ print_json() {
 # associative array; each manifest fix is written to be safe to re-run
 # (`pacman -S --needed`, `mkdir -p`, `systemctl --user enable --now`).
 print_fix_script() {
-  local i
+  local i comment
   declare -A seen=()
   printf '#!/usr/bin/env bash\n'
   printf '# Generated by omarchy-check --fix-script. Review before running.\n'
-  printf '# Every line is idempotent: safe to run twice.\n'
+  printf '# Only run fixes from a trusted manifest.\n'
   printf 'set -euo pipefail\n\n'
   for i in "${!CHECK_KIND[@]}"; do
     [[ ${CHECK_STATUS[i]} == pass ]] && continue
     [[ -z ${CHECK_FIX[i]} ]] && continue
     [[ -n ${seen[${CHECK_FIX[i]}]:-} ]] && continue
     seen[${CHECK_FIX[i]}]=1
-    printf '# %s %s (%s: %s)\n%s\n\n' "${CHECK_KIND[i]}" \
-      "${CHECK_TARGET[i]}" "${CHECK_STATUS[i]}" "${CHECK_DETAIL[i]}" \
-      "${CHECK_FIX[i]}"
+    printf -v comment '%s %s (%s: %s)' "${CHECK_KIND[i]}" \
+      "${CHECK_TARGET[i]}" "${CHECK_STATUS[i]}" "${CHECK_DETAIL[i]}"
+    comment=${comment//[$'\r\n']/ }
+    printf '# %s\n%s\n\n' "$comment" "${CHECK_FIX[i]}"
   done
 }
