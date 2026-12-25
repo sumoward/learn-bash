@@ -1,14 +1,13 @@
-# Learn Bash — Home
+# Learn Bash
 
-Sample app: **omarchy-check**, an idempotent, read-only bootstrap
-checker for a fresh Omarchy install. It audits commands, config
-paths, environment variables and user services against
-`share/checks.conf`, reports PASS/WARN/FAIL with an idempotent fix
-per problem, and can print (`--fix-script`) or JSON-encode (`--json`)
-the result. It never changes the machine itself.
+**omarchy-check** audits a fresh Omarchy install against a manifest of
+commands, configuration paths, environment variables and user services. It
+reports what passed, warns about missing optional items, and can print fixes
+without running them.
 
-1. Run: `./bin/omarchy-check` (see the README for options and exit codes).
-2. Demo: `./examples/demo.sh` — fixture home, safe anywhere.
-3. Tests: `bats tests/` (12 tests) and `shellcheck -x` on all scripts.
-4. Pages: [Ideas](Ideas), [AI-Lessons-Learned](AI-Lessons-Learned),
-   [Build-Log](Build-Log).
+Start with [Setup and Build](Setup-and-Build) to run the fixture demo on Linux
+without needing Omarchy. Then work through [Learning Notes](Learning-Notes)
+and the runnable lessons before reading [Topics and Structure](Topics-and-Structure).
+
+See [AI Lessons Learned](AI-Lessons-Learned) for what changed during the review
+and [Build Log](Build-Log) and [Ideas](Ideas) for the original project notes.

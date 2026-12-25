@@ -58,7 +58,7 @@ main() {
     esac
   done
 
-  [[ -r $config ]] || {
+  [[ -r $config && ! -d $config ]] || {
     printf 'omarchy-check: cannot read manifest: %s\n' "$config" >&2
     return 2
   }
@@ -67,13 +67,7 @@ main() {
     return 2
   }
 
-  # Scratch space with a trap: cleaned up on success, failure, Ctrl-C.
-  local tmp
-  tmp=$(mktemp -d) || return 2
-  # shellcheck disable=SC2064  # expand $tmp now, it is a local
-  trap "rm -rf -- '$tmp'" EXIT INT TERM
-
-  run_manifest "$config" "$root"
+  run_manifest "$config" "$root" || return 2
 
   case $mode in
     json) print_json ;;

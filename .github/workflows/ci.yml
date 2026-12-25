@@ -1,0 +1,23 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install bats and shellcheck
+        run: sudo apt-get update && sudo apt-get install -y bats shellcheck python3
+      - name: ShellCheck
+        run: shellcheck -x bin/omarchy-check lib/checks.sh examples/demo.sh lessons/*.sh
+      - name: Tests
+        run: bats tests/
+      - name: Demo runs
+        run: ./examples/demo.sh >/dev/null
+      - name: Lessons run
+        shell: bash
+        run: |
+          for lesson in lessons/*.sh; do
+            "$lesson" >/dev/null
+          done

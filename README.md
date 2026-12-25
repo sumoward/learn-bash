@@ -14,12 +14,13 @@ machine, or in CI.
 1. **Audit** — `bin/omarchy-check` reads `share/checks.conf`
    (`kind|target|severity|fix` lines: `command`, `file`, `dir`, `env`,
    `service`) and prints PASS/WARN/FAIL per check. Missing *required*
-   items fail (exit 1); missing *optional* items only warn. Usage
-   errors exit 2.
-2. **Fix script** — `--fix-script` prints an idempotent repair script
-   (`pacman -S --needed`, `mkdir -p`, `systemctl --user enable --now`,
-   de-duplicated) for everything that did not pass. It prints; you
-   review and run. Nothing is ever executed for you.
+   items fail (exit 1); missing *optional* items only warn. Invalid
+   manifest rows fail regardless of severity. Usage errors exit 2.
+2. **Fix script** — `--fix-script` prints de-duplicated repair commands
+   for checks that did not pass. The bundled manifest uses idempotent
+   commands such as `pacman -S --needed` and `mkdir -p`. Only review
+   and run generated fixes from manifests you trust: fix fields are
+   copied as shell code, not verified or executed by the checker.
 3. **JSON** — `--json` for scripting and CI; `--quiet` for just the
    summary line; `--root DIR` audits a fixture home instead of `$HOME`
    (that is how the tests work); `--config FILE` swaps the manifest.
@@ -39,27 +40,31 @@ bootstrap checker is exactly the program Bash is for: probing
   flips `set -e` on its caller is a trap); results live in parallel
   indexed arrays with associative-array counters, Bash's substitute
   for structs.
-- The manifest is parsed with an `IFS='|' read` loop — Bash's built-in
-  CSV parser, where the last variable swallowing the rest of the line
-  is what lets fix commands contain `||`.
-- Traps clean up the temp dir on success, failure and Ctrl-C; colour
-  is TTY-only and honours `NO_COLOR`; the entry point only runs when
-  executed, not when sourced (`BASH_SOURCE` vs `$0`).
+- The manifest is parsed with an `IFS='|' read` loop. The last variable
+  captures the rest of the line, which lets fix commands contain `||`.
+- The demo uses an `EXIT` trap to clean up its fixture; the checker itself
+  needs no scratch directory. Colour is TTY-only and honours `NO_COLOR`;
+  the entry point only runs when executed (`BASH_SOURCE` vs `$0`).
 
 ## Run it
 
 ```bash
 git clone https://github.com/sumoward/learn-bash
 cd learn-bash
-chmod +x bin/omarchy-check examples/demo.sh   # snapshot pushes drop file modes
-./bin/omarchy-check              # audit this machine (read-only)
+./bin/omarchy-check             # audit this machine (read-only)
 ./bin/omarchy-check --fix-script # print repairs, run nothing
-./examples/demo.sh               # fixture demo, safe anywhere
+./examples/demo.sh              # run against a temporary fixture home
 ```
 
-Requires Bash 4.3+ (associative arrays, indirect expansion). No other
-dependencies; `systemctl` checks degrade to a warning where there is
-no user session.
+Requires Bash 4.3+ and GNU coreutils on Linux. If `systemctl` is absent,
+service checks are skipped with a warning. If it is present but has no
+working user session and returns no state, the checker reports the service
+as disabled: required checks fail and optional checks warn.
+
+Manifest `file` and `dir` targets are relative to the audited root (an
+optional `~/` prefix is stripped). Parent components and paths resolving
+outside the root are rejected. Environment checks report the variable's
+value, so don't add secret variables to a manifest whose report will be shared.
 
 Terminal demo (fixture home, Waybar not installed yet — full output in
 [`examples/demo-output.txt`](examples/demo-output.txt)):
@@ -78,27 +83,33 @@ WARN env      EDITOR                       unset or empty
 ## Tests
 
 ```bash
-bats tests/        # 12 tests, fixture root + stubbed PATH/systemctl
-shellcheck -x bin/omarchy-check lib/checks.sh examples/demo.sh
+bats tests/        # 21 tests; Python 3 validates JSON
+shellcheck -x bin/omarchy-check lib/checks.sh examples/demo.sh lessons/*.sh
+./examples/demo.sh >/dev/null
+for lesson in lessons/*.sh; do "$lesson" || break; done
 ```
 
 Tests never touch the real machine: `--root`, a stub `bin/` on `PATH`
-and `OMARCHY_CHECK_SYSTEMCTL` are the injection points. They cover
-counting and exit codes, idempotence (two runs identical, nothing
-created), JSON validity, fix-script generation (including fixes
-containing pipes, and that the generated script parses), unknown
-manifest kinds, and usage errors. CI is staged at
-[`docs/github-actions-ci.yml`](docs/github-actions-ci.yml).
+and `OMARCHY_CHECK_SYSTEMCTL` provide the fixtures. The suite covers
+exit codes, repeated runs, invalid manifest input, JSON escaping,
+generated-script syntax and service states. [GitHub Actions](.github/workflows/ci.yml)
+runs lint, tests, the demo and all eight lessons on pushes and pull requests.
 
 ## Layout
 
 1. `bin/omarchy-check` — CLI: option parsing, report/JSON/fix modes,
-   exit codes, trap-managed temp dir.
+   and exit codes.
 2. `lib/checks.sh` — sourced core: check functions, manifest parser,
    JSON escaping, fix-script generation.
 3. `share/checks.conf` — the default Omarchy manifest; copy and edit.
 4. `tests/omarchy-check.bats`, `examples/demo.sh` — tests and demo.
-5. `wiki/` — Home, Ideas, AI-Lessons-Learned and the build log.
+5. [`lessons/`](lessons/README.md) — eight executable exercises from
+   strict mode and quoting to manifest parsing, traps and testing with stubs.
+6. `wiki/` — [Home](wiki/Home.md), [Setup and Build](wiki/Setup-and-Build.md),
+   [Topics and Structure](wiki/Topics-and-Structure.md),
+   [Learning Notes](wiki/Learning-Notes.md),
+   [AI Lessons Learned](wiki/AI-Lessons-Learned.md), and [_Sidebar](wiki/_Sidebar.md).
+   The original Build Log and Ideas are also preserved.
 
 ## Licence
 

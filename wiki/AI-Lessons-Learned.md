@@ -58,3 +58,20 @@ about while building omarchy-check.
    `bats` and `shellcheck` were not; both were fetched as portable
    release tarballs (Bats 1.11.0, ShellCheck 0.10.0) rather than
    weakening the tests to a hand-rolled harness.
+
+## Review & hardening lessons
+
+- **No `eval` doesn't mean no evaluation.** Indirect expansion can
+  interpret array subscripts. Validate the manifest target as a simple
+  variable identifier before looking it up.
+- **Joining paths is not containment.** Reject absolute paths and
+  parent components, then resolve symlinks before checking whether the
+  resulting path is inside the audited root.
+- **An interpolated trap is shell code.** Quoting a pathname inside
+  a trap built as a string is not safe for all pathnames. The audit
+  never needed scratch space, so the trap was removed. The demo still
+  needs a fixture, and expands its quoted pathname at cleanup time.
+- **Staged CI is not running CI.** Move the workflow under
+  [`.github/workflows/`](https://github.com/sumoward/learn-bash/blob/master/.github/workflows/ci.yml),
+  track executable modes in Git, and run the lessons and demo alongside
+  the assertion suite so broken examples also fail CI.

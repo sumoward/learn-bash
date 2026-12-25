@@ -4,6 +4,7 @@
 # PATH, --root and OMARCHY_CHECK_SYSTEMCTL are the injection points.
 
 setup() {
+  BATS_TEST_TMPDIR=${BATS_TEST_TMPDIR:-$(mktemp -d "$BATS_RUN_TMPDIR/fixture.XXXXXXXX")}
   ROOT="$BATS_TEST_TMPDIR/home"
   STUB="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$ROOT/.config/hypr" "$STUB"
@@ -136,4 +137,113 @@ EOF
   # required set passes, so exit 0 with some warnings.
   [ "$status" -eq 0 ]
   [[ $output == *"0 failed"* ]]
+}
+
+@test "invalid environment variable names are rejected before lookup" {
+  printf '%s\n' 'env|not-an-identifier|optional|' 'env|values[0]|required|' >"$MANIFEST"
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT"
+  [ "$status" -eq 1 ]
+  [[ ${lines[0]} == *"invalid environment variable name"* ]]
+  [[ ${lines[1]} == *"invalid environment variable name"* ]]
+  [[ $output == *"0 passed, 0 warnings, 2 failed"* ]]
+}
+
+@test "file and directory targets cannot escape the audited root or be empty" {
+  mkdir "$ROOT/..hidden"
+  ln -s "$BATS_TEST_TMPDIR" "$ROOT/outside"
+  printf '%s\n' 'dir|..hidden|required|' 'dir|..|optional|' 'dir|../home|required|' \
+    'dir|.config/../.config|required|' 'dir|.config/..|required|' \
+    'dir|~//|required|' 'dir|/|required|' 'dir|~/|required|' \
+    'dir||optional|' 'dir|outside|required|' >"$MANIFEST"
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT"
+  [ "$status" -eq 1 ]
+  [[ ${lines[0]} == PASS* ]]
+  for line in "${lines[@]:1:7}"; do
+    [[ $line == *"invalid relative path"* ]]
+  done
+  [[ $output == *"empty check target in manifest"* ]]
+  [[ $output == *"path resolves outside root"* ]]
+  [[ $output == *"1 passed, 0 warnings, 9 failed"* ]]
+}
+
+@test "manifest rejects misspelled or incomplete severities" {
+  printf '%s\n' 'command|git|requried|' 'command|git|re quired|' 'command|git' >"$MANIFEST"
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT"
+  [ "$status" -eq 1 ]
+  [[ $output == *"unknown severity in manifest: requried"* ]]
+  [[ $output == *"unknown severity in manifest: re quired"* ]]
+  [[ $output == *"0 passed, 0 warnings, 3 failed"* ]]
+}
+
+@test "manifest accepts CRLF, field padding, and the last line without a newline" {
+  printf ' \t# ignored\r\n command \t| git \t| required \t|\r\n' >"$MANIFEST"
+  printf 'env | UNSET_OMARCHY_FIXTURE | optional | printf "x|y"\r' >>"$MANIFEST"
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT" --fix-script
+  [ "$status" -eq 0 ]
+  [[ $output == *$'\n printf "x|y"' ]]
+}
+
+@test "--config rejects directories but accepts process substitution" {
+  run "$CHECK" --config "$ROOT" --root "$ROOT"
+  [ "$status" -eq 2 ]
+  [[ $output == *"cannot read manifest"* ]]
+  run bash -c '"$1" --config <(printf "command|git|required|\n") --root "$2"' _ "$CHECK" "$ROOT"
+  [ "$status" -eq 0 ]
+  [[ $output == *"1 passed, 0 warnings, 0 failed"* ]]
+}
+
+@test "multiline service detail stays inside one generated fix comment" {
+  printf '#!/bin/sh\nprintf "disabled\\r\\nsecond line\\n"\nexit 1\n' >"$STUB/systemctl"
+  printf 'service|pipewire|required|:\n' >"$MANIFEST"
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT" --fix-script
+  [ "$status" -eq 1 ]
+  [[ $output != *$'\r'* ]]
+  [[ $output == *$'user service is disabled  second line)\n:' ]]
+  printf '%s\n' "$output" | bash -n
+}
+
+@test "--json preserves quotes, backslashes, and control characters in result fields" {
+  printf 'command|git|requ"ir\\ed|\nenv|EDITOR|required|\n' >"$MANIFEST"
+  export EDITOR=$'text\b\f\v\x1f\t\r\n"\\'
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT" --json
+  [ "$status" -eq 1 ]
+  python3 -c '
+import json, sys
+checks = json.load(sys.stdin)["checks"]
+assert checks[0]["severity"] == "requ\"ir\\ed", checks[0]
+assert checks[1]["detail"] == "text\b\f\v\x1f\t\r\n\"\\", checks[1]
+' <<<"$output"
+}
+
+@test "run_manifest replaces previous results, including with an empty manifest" {
+  EMPTY="$BATS_TEST_TMPDIR/empty"
+  : >"$EMPTY"
+  run bash -euc '
+    source "$1/../lib/checks.sh"
+    run_manifest "$2" "$3"
+    first=$(print_json)
+    run_manifest "$2" "$3"
+    [[ $(print_json) == "$first" ]]
+    run_manifest "$4" "$3"
+    print_json
+  ' _ "$BATS_TEST_DIRNAME" "$MANIFEST" "$ROOT" "$EMPTY"
+  [ "$status" -eq 0 ]
+  python3 -c '
+import json, sys
+assert json.load(sys.stdin) == {"summary": {"pass": 0, "warn": 0, "fail": 0}, "checks": []}
+' <<<"$output"
+}
+
+@test "service checks distinguish an absent systemctl, a disabled unit, and an invalid name" {
+  printf 'service|wireplumber|required|\n' >"$MANIFEST"
+  OMARCHY_CHECK_SYSTEMCTL="$STUB/missing-systemctl" run "$CHECK" --config "$MANIFEST" --root "$ROOT"
+  [ "$status" -eq 0 ]
+  [[ $output == *"not available"* ]]
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT"
+  [ "$status" -eq 1 ]
+  [[ $output == *"user service is disabled"* ]]
+  printf 'service|-wireplumber|optional|\n' >"$MANIFEST"
+  run "$CHECK" --config "$MANIFEST" --root "$ROOT"
+  [ "$status" -eq 1 ]
+  [[ $output == *"invalid service name"* ]]
 }

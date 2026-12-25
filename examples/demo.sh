@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Demo: audit a half-finished Omarchy install (fixture, not your machine).
 # Builds a fake $HOME with Hyprland config but no Waybar, stubs the
-# commands that "exist", and shows the report, JSON summary and the
+# commands that "exist", and shows the report and the
 # generated fix script. Safe anywhere: everything is in a temp dir.
 set -euo pipefail
 
@@ -23,8 +23,22 @@ export PATH="$tmp/bin:/usr/bin:/bin"
 export OMARCHY_CHECK_SYSTEMCTL="$tmp/bin/systemctl"
 unset EDITOR || true
 
+run_audit() {
+  local status=0
+  "$here/bin/omarchy-check" --root "$tmp/home" "$@" >"$tmp/output" || status=$?
+  if [[ $status != 1 ]]; then
+    printf 'demo: expected required Waybar checks to fail, got exit %s\n' "$status" >&2
+    return 1
+  fi
+  local line
+  while IFS= read -r line; do
+    printf '%s\n' "${line//"$tmp"/<fixture>}"
+  done <"$tmp/output"
+}
+
 echo '$ omarchy-check --root <fixture-home>   # waybar etc. not installed yet'
-"$here/bin/omarchy-check" --root "$tmp/home" | sed "s|$tmp|<fixture>|g" || echo "(exit $?: a required check failed, as expected)"
+run_audit
+echo '(exit 1: a required check failed, as expected)'
 echo
 echo '$ omarchy-check --root <fixture-home> --fix-script'
-"$here/bin/omarchy-check" --root "$tmp/home" --fix-script | sed "s|$tmp|<fixture>|g" || true
+run_audit --fix-script
